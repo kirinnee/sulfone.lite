@@ -2,7 +2,7 @@ import { availableParallelism } from 'node:os';
 import type { ProbeVerdict, ProbeVerdictReason } from '@cyanprint/contracts';
 import { markEngineRunDirRetained } from '@cyanprint/contracts/run-dir';
 import { mapWithConcurrency } from '../util';
-import { ProbeSetupError, prepareProbeSandboxSource } from './sandbox';
+import { ProbeSetupError, prepareProbeSandboxSource, type ProbeSandbox } from './sandbox';
 import { runProbeInSubprocess, type ProbeOutcome, type ProbeProcessResult } from './probe-process';
 import {
   buildProbeMatrix,
@@ -107,6 +107,12 @@ export type ProbeExecutionOptions = {
   timeoutMs?: number;
   /** Retain run sandboxes and the snapshot instead of removing them (NFC3). */
   keepSandboxes?: boolean;
+  /**
+   * Keep one run sandbox per matrix worker and restore it between runs instead of
+   * copying and deleting a fresh tree for every run. Disabled by default so the
+   * shipped lifecycle and its retained-sandbox shape remain byte-identical.
+   */
+  reuseSandboxes?: boolean;
   /** Parent directory for the engine-managed sandbox tree. */
   sandboxRoot?: string;
   /** Mutation-verdict validation strategy; defaults to the shipped `full` fan-out. */
@@ -223,7 +229,12 @@ export async function executeProbeMatrix(args: {
   const controls: ProbeControlsOutcome = { mode: controlsMode, ledger: 'trusted', hashGuards };
   try {
     const parallelism = options.parallelism ?? Math.min(runs.length, availableParallelism());
-    await mapWithConcurrency(runs, parallelism, async (run, runIndex) => {
+    // A worker owns its sandbox exclusively. On its first run it forks the frozen
+    // snapshot; every later run resets that same path. This avoids the serial
+    // copyTree/rm lifecycle and, crucially, gives path-keyed tools (treefmt) a
+    // stable cache key without allowing two runs to ever share mutable state.
+    const reusableSandboxes = new Map<number, ProbeSandbox>();
+    await mapWithConcurrency(runs, parallelism, async (run, runIndex, workerIndex) => {
       const startedAt = Date.now();
       try {
         const record = await executeRun({
@@ -237,6 +248,18 @@ export async function executeProbeMatrix(args: {
           options,
           controlsMode,
           hashGuards,
+          acquireSandbox: options.reuseSandboxes
+            ? async () => {
+                const existing = reusableSandboxes.get(workerIndex);
+                if (existing) {
+                  await existing.restore();
+                  return existing;
+                }
+                const created = await source.createRun();
+                reusableSandboxes.set(workerIndex, created);
+                return created;
+              }
+            : undefined,
         });
         runRecords.push({ ...record, runIndex, kind: run.kind, startedAt, endedAt: Date.now() });
       } catch (error) {
@@ -390,6 +413,8 @@ async function executeRun(args: {
   options: ProbeExecutionOptions;
   controlsMode: ProbeControlsMode;
   hashGuards: ProbeHashGuardRecord[];
+  /** Acquires this worker's exclusive sandbox and restores it when it already exists (E1 opt-in). */
+  acquireSandbox?: () => Promise<ProbeSandbox>;
 }): Promise<{ mutation?: { feature: string; probe: string }; sandboxPath?: string }> {
   const { run, runIndex, defaultTimeoutMs, verdicts, spans } = args;
   const mutationLabel =
@@ -397,9 +422,9 @@ async function executeRun(args: {
       ? { feature: `${run.mutation.feature.template}#${run.mutation.feature.name}`, probe: run.mutation.probe.name }
       : undefined;
 
-  let sandbox;
+  let sandbox: ProbeSandbox;
   try {
-    sandbox = await args.source.createRun();
+    sandbox = args.acquireSandbox ? await args.acquireSandbox() : await args.source.createRun();
   } catch (error) {
     if (error instanceof ProbeSetupError) {
       // setup.post failed: this run is affected — every probe it carries is `broken`.
@@ -440,7 +465,7 @@ async function executeRun(args: {
       await executeMutationRun(run, ctx);
     }
   } finally {
-    if (!args.options.keepSandboxes) {
+    if (!args.options.keepSandboxes && !args.options.reuseSandboxes) {
       await sandbox.dispose();
     }
   }

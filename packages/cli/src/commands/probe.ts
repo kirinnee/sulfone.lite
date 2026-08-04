@@ -152,6 +152,7 @@ export async function probeCommand(argv: string[]): Promise<void> {
     parallelism: parseParallel(flagString(flags, 'parallel')),
     timeoutMs: parseTimeoutSeconds(flagString(flags, 'timeout')),
     keepSandboxes: flagBool(flags, 'keep-sandbox'),
+    reuseSandboxes: flagBool(flags, 'reuse-sandboxes'),
     controls: parseControlsMode(flagString(flags, 'controls')),
   };
 

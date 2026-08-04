@@ -365,6 +365,7 @@ const PROBE_OPTIONS: CliOptionSpec[] = [
   { flag: 'feature', value: '<names>', description: 'select features to run (comma-separated; name or template#name)' },
   { flag: 'probe', value: '<names>', description: 'select probes to run (a mutation pulls in its feature baseline)' },
   { flag: 'keep-sandbox', description: 'retain run sandboxes and the snapshot for debugging' },
+  { flag: 'reuse-sandboxes', description: 'reuse one restored sandbox path per matrix worker (experimental)' },
   {
     flag: 'controls',
     value: '<mode>',

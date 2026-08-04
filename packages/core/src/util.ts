@@ -41,22 +41,22 @@ export function fileSha(file: VfsFile): string {
 export async function mapWithConcurrency<T, R>(
   items: T[],
   limit: number,
-  fn: (item: T, index: number) => Promise<R>,
+  fn: (item: T, index: number, workerIndex: number) => Promise<R>,
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let cursor = 0;
   const workerCount = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
-  const worker = async (): Promise<void> => {
+  const worker = async (workerIndex: number): Promise<void> => {
     while (true) {
       const index = cursor;
       cursor += 1;
       if (index >= items.length) {
         return;
       }
-      results[index] = await fn(items[index] as T, index);
+      results[index] = await fn(items[index] as T, index, workerIndex);
     }
   };
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  await Promise.all(Array.from({ length: workerCount }, (_, workerIndex) => worker(workerIndex)));
   return results;
 }
 

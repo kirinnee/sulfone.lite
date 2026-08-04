@@ -447,6 +447,51 @@ describe('sandbox hygiene (NFC3)', () => {
       expect(run.sandboxPath && (await exists(run.sandboxPath))).toBe(true);
     }
   }, 30_000);
+
+  test('opt-in sandbox reuse restores one stable worker path without changing verdicts', async () => {
+    // Each run verifies two restore invariants before deliberately dirtying the
+    // tree: setup.post ran exactly once for THIS restore, and the prior mutation
+    // did not leak into this run. With one worker, all three runs must share one
+    // path; the default keeps its one-fresh-path-per-run behaviour.
+    const feature = await inlineFeature(
+      'reused',
+      `[
+        { name: 'base', description: 'sees a fresh restored tree', kind: 'baseline', run: async (repo) => {
+          if (await repo.read('.post-count') !== 'post\\n') throw new Error('setup.post did not run exactly once');
+          if (!(await repo.read('app.txt')).includes('healthy')) throw new Error('tree was not restored');
+        } },
+        { name: 'first', description: 'dirties its own run after checking the restore', kind: 'mutation', run: async (repo) => {
+          if (await repo.read('.post-count') !== 'post\\n') throw new Error('setup.post did not run exactly once');
+          if (!(await repo.read('app.txt')).includes('healthy')) throw new Error('prior mutation leaked');
+          await repo.write('app.txt', 'first mutation\\n');
+        } },
+        { name: 'second', description: 'requires the first mutation to have been restored', kind: 'mutation', run: async (repo) => {
+          if (await repo.read('.post-count') !== 'post\\n') throw new Error('setup.post did not run exactly once');
+          if (!(await repo.read('app.txt')).includes('healthy')) throw new Error('prior mutation leaked');
+          await repo.write('app.txt', 'second mutation\\n');
+        } },
+      ]`,
+    );
+    feature.definition.setup = { post: ['echo post >> .post-count'] };
+
+    const fresh = await executeProbeMatrix({
+      repoPath: repo,
+      features: [feature],
+      options: { parallelism: 1, keepSandboxes: true, sandboxRoot: join(workRoot, 'reuse-fresh') },
+    });
+    const reused = await executeProbeMatrix({
+      repoPath: repo,
+      features: [feature],
+      options: { parallelism: 1, keepSandboxes: true, reuseSandboxes: true, sandboxRoot: join(workRoot, 'reuse-on') },
+    });
+
+    expect([...reused.verdicts]).toEqual([...fresh.verdicts]);
+    expect([...fresh.runs.map(run => run.sandboxPath)].filter(Boolean)).toHaveLength(3);
+    expect(new Set(reused.runs.map(run => run.sandboxPath).filter(Boolean)).size).toBe(1);
+    expect(verdictOf(reused, 'reused', 'base')).toBe('proven');
+    expect(verdictOf(reused, 'reused', 'first')).toBe('caught');
+    expect(verdictOf(reused, 'reused', 'second')).toBe('caught');
+  }, 30_000);
 });
 
 describe('setup failures mark affected runs broken', () => {
