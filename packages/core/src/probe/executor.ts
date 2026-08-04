@@ -117,6 +117,8 @@ export type ProbeExecutionOptions = {
    * this only when a corpus demonstrates a different cost shape.
    */
   reuseSandboxes?: boolean;
+  /** Give each matrix worker an isolated, stable Nix eval cache (experimental). */
+  isolateEvalCache?: boolean;
   /** Parent directory for the engine-managed sandbox tree. */
   sandboxRoot?: string;
   /** Mutation-verdict validation strategy; defaults to the shipped `full` fan-out. */
@@ -252,6 +254,9 @@ export async function executeProbeMatrix(args: {
           options,
           controlsMode,
           hashGuards,
+          probeEnv: options.isolateEvalCache
+            ? { XDG_CACHE_HOME: `${source.root}/xdg-cache-${workerIndex}` }
+            : undefined,
           acquireSandbox: options.reuseSandboxes
             ? async () => {
                 const existing = reusableSandboxes.get(workerIndex);
@@ -419,6 +424,7 @@ async function executeRun(args: {
   hashGuards: ProbeHashGuardRecord[];
   /** Acquires this worker's exclusive sandbox and restores it when it already exists (E1 opt-in). */
   acquireSandbox?: () => Promise<ProbeSandbox>;
+  probeEnv?: Record<string, string>;
 }): Promise<{ mutation?: { feature: string; probe: string }; sandboxPath?: string }> {
   const { run, runIndex, defaultTimeoutMs, verdicts, spans } = args;
   const mutationLabel =
@@ -451,6 +457,7 @@ async function executeRun(args: {
     spans,
     controlsMode: args.controlsMode,
     hashGuards: args.hashGuards,
+    probeEnv: args.probeEnv,
   };
   try {
     if (run.kind === 'baseline') {
@@ -485,6 +492,7 @@ type RunContext = {
   spans: ProbeExecutionSpan[];
   controlsMode: ProbeControlsMode;
   hashGuards: ProbeHashGuardRecord[];
+  probeEnv?: Record<string, string>;
   /** Pre-mutation tree fingerprint (`hash-sweep` mutation runs only). */
   integrityBefore?: TreeIntegrity;
   /** Why no fingerprint could be taken — the guard then falls back to full controls. */
@@ -696,6 +704,7 @@ async function executeProbe(
         probeName: planned.probe.name,
         sandboxPath: ctx.sandbox,
         timeoutMs,
+        env: ctx.probeEnv,
       })
     : { outcome: 'engine-failed', reason: 'resolved probe has no isolated runner source' };
   ctx.spans.push({

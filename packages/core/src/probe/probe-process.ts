@@ -69,6 +69,8 @@ export async function runProbeInSubprocess(args: {
   probeName: string;
   sandboxPath: string;
   timeoutMs: number;
+  /** Opt-in execution environment additions; omitted preserves the inherited env byte-for-byte. */
+  env?: Record<string, string>;
 }): Promise<ProbeProcessResult> {
   const payload = JSON.stringify({
     source: args.source,
@@ -82,6 +84,7 @@ export async function runProbeInSubprocess(args: {
     stdout: 'ignore',
     stderr: 'pipe',
     detached: true,
+    ...(args.env ? { env: { ...process.env, ...args.env } } : {}),
   });
 
   const stderrPipe = collectPipe(proc.stderr);
