@@ -366,6 +366,7 @@ const PROBE_OPTIONS: CliOptionSpec[] = [
   { flag: 'probe', value: '<names>', description: 'select probes to run (a mutation pulls in its feature baseline)' },
   { flag: 'keep-sandbox', description: 'retain run sandboxes and the snapshot for debugging' },
   { flag: 'reuse-sandboxes', description: 'reuse one restored sandbox path per matrix worker (experimental)' },
+  { flag: 'timings', description: 'include per-probe wall-clock timings in --json/--report output' },
   {
     flag: 'controls',
     value: '<mode>',

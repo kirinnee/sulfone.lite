@@ -4,6 +4,7 @@ import {
   executeProbeMatrix,
   type ProbeControlsOutcome,
   type ProbeExecutionOptions,
+  type ProbeExecutionSpan,
   type ProbeRunRecord,
 } from './executor';
 import { buildProbeRunReport } from './manifest';
@@ -43,6 +44,8 @@ export type ProbeSelectionInput = {
 export type ProbeMatrixRunResult = {
   report: ProbeRunReport;
   runs: ProbeRunRecord[];
+  /** Per-probe wall-clock spans, retained only for explicit profiling output. */
+  spans: ProbeExecutionSpan[];
   /** Retained snapshot path (only when `options.keepSandboxes`). */
   snapshotPath?: string;
   /**
@@ -101,6 +104,7 @@ export async function runProbeMatrix(args: {
   return {
     report: buildProbeRunReport(selected, execution.verdicts, execution.reasons),
     runs: execution.runs,
+    spans: execution.spans,
     snapshotPath: execution.snapshotPath,
     controls: execution.controls,
   };

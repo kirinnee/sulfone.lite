@@ -46,6 +46,7 @@ export async function probeCommand(argv: string[]): Promise<void> {
   const probesFlag = flagString(flags, 'probes');
   const featuresFlag = flagString(flags, 'features');
   const updateManifest = flagBool(flags, 'update-manifest');
+  const timings = flagBool(flags, 'timings');
 
   if (updateManifest) {
     if (!templateFlag) {
@@ -189,6 +190,17 @@ export async function probeCommand(argv: string[]): Promise<void> {
     // validation strategy produced these verdicts without inferring it from counts.
     controls,
     report: result.report,
+    ...(timings
+      ? {
+          timings: result.spans.map(span => ({
+            runIndex: span.runIndex,
+            role: span.role,
+            feature: span.feature,
+            probe: span.probe,
+            durationMs: span.endedAt - span.startedAt,
+          })),
+        }
+      : {}),
     ...(options.keepSandboxes ? { snapshotPath: result.snapshotPath, sandboxes } : {}),
   };
 
