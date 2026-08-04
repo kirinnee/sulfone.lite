@@ -40,6 +40,19 @@ type ProbeReport = {
 type ProbePayload = {
   mode: 'matrix' | 'selection';
   counts: { proven: number; caught: number; missed: number; invalid: number; broken: number };
+  controls: {
+    mode: 'full' | 'hash-sweep' | 'sweep-only';
+    ledger: 'trusted' | 'untrusted';
+    untrustedReason?: string;
+    hashGuard?: {
+      guarded: number;
+      clean: number;
+      dirty: number;
+      unavailable: number;
+      fellBack: Array<{ mutation: { feature: string; probe: string }; tree: string; difference?: string }>;
+    };
+    endSweep?: { ran: boolean; skipped?: string; failures: Array<{ feature: string; probe: string }> };
+  };
   report: ProbeReport;
   snapshotPath?: string;
   sandboxes?: Array<{ runIndex: number; sandboxPath: string }>;
@@ -132,6 +145,106 @@ describe('cyanprint probe — healthy full matrix (AC1)', () => {
       const payload = JSON.parse(run.stdout) as ProbePayload;
       expect(payload.mode).toBe('matrix');
       expect(payload.counts).toEqual({ proven: 4, caught: 5, missed: 0, invalid: 0, broken: 0 });
+      // The default run is the shipped fan-out and says so: no flag, no fingerprint,
+      // no end sweep — the stamp exists purely so a ledger reader never has to guess.
+      expect(payload.controls).toEqual({ mode: 'full', ledger: 'trusted' });
+    },
+    T,
+  );
+
+  test(
+    '--controls hash-sweep reaches the same verdicts, and every arm falls back on this fixture',
+    async () => {
+      // Arrange: identical invocation to the default-mode run above, plus the flag.
+      // Same corpus, same rev, same verdicts — what changes is only how many
+      // executions were spent proving them.
+      const features = await featuresFile('feat-all-hash-sweep', ['tests', 'coverage', 'lint', 'ci']);
+      // Act
+      const run = await cli([
+        'probe',
+        repoOf('probe-fixture-gated'),
+        '--probes',
+        GATED,
+        '--features',
+        features,
+        '--controls',
+        'hash-sweep',
+        '--json',
+      ]);
+      // Assert
+      expect(run.exitCode).toBe(0);
+      const payload = JSON.parse(run.stdout) as ProbePayload;
+      expect(payload.counts).toEqual({ proven: 4, caught: 5, missed: 0, invalid: 0, broken: 0 });
+      expect(payload.controls.mode).toBe('hash-sweep');
+      expect(payload.controls.ledger).toBe('trusted');
+      // Every mutation arm was guarded, and the end sweep bounded venue health once.
+      expect(payload.controls.hashGuard?.guarded).toBe(5);
+      expect(payload.controls.endSweep).toMatchObject({ ran: true, failures: [] });
+      // The load-bearing measurement, pinned as a regression test: these fixture
+      // mutations leave their sabotage in the tree — exactly like the diene corpus
+      // probes — so all 5 fingerprint DIRTY and fall back to the full control pass.
+      // Option (d) therefore saves nothing here; `sweep-only` below is the cut.
+      expect(payload.controls.hashGuard?.dirty).toBe(5);
+      expect(payload.controls.hashGuard?.clean).toBe(0);
+      expect(payload.controls.hashGuard?.fellBack.map(arm => arm.mutation.probe).sort()).toEqual([
+        'deleting-tests-reddens-gate',
+        'edited-ledger-reddens-gate',
+        'failing-test-reddens-gate',
+        'gate-failure-reddens-ci',
+        'lint-error-reddens-gate',
+      ]);
+    },
+    T,
+  );
+
+  test(
+    '--controls sweep-only reaches the same verdicts with no control executions at all',
+    async () => {
+      // Arrange
+      const features = await featuresFile('feat-all-sweep-only', ['tests', 'coverage', 'lint', 'ci']);
+      // Act
+      const run = await cli([
+        'probe',
+        repoOf('probe-fixture-gated'),
+        '--probes',
+        GATED,
+        '--features',
+        features,
+        '--controls',
+        'sweep-only',
+        '--json',
+      ]);
+      // Assert
+      expect(run.exitCode).toBe(0);
+      const payload = JSON.parse(run.stdout) as ProbePayload;
+      expect(payload.counts).toEqual({ proven: 4, caught: 5, missed: 0, invalid: 0, broken: 0 });
+      expect(payload.controls.mode).toBe('sweep-only');
+      expect(payload.controls.ledger).toBe('trusted');
+      // No fingerprint is taken at all — the mode makes no cleanup claim.
+      expect(payload.controls.hashGuard).toBeUndefined();
+      expect(payload.controls.endSweep).toMatchObject({ ran: true, failures: [] });
+    },
+    T,
+  );
+
+  test(
+    'an unknown --controls value fails loudly instead of silently running the default',
+    async () => {
+      // Arrange / Act
+      const features = await featuresFile('feat-all-bad-controls', ['tests']);
+      const run = await cli([
+        'probe',
+        repoOf('probe-fixture-gated'),
+        '--probes',
+        GATED,
+        '--features',
+        features,
+        '--controls',
+        'hash-sweeep',
+      ]);
+      // Assert
+      expect(run.exitCode).not.toBe(0);
+      expect(`${run.stdout}${run.stderr}`).toContain('--controls must be one of');
     },
     T,
   );

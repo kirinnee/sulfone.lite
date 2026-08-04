@@ -1,6 +1,11 @@
 import type { ProbeFeatureIdentity, ProbeRunReport } from '@cyanprint/contracts';
 import { CyanError, problem } from '@cyanprint/contracts';
-import { executeProbeMatrix, type ProbeExecutionOptions, type ProbeRunRecord } from './executor';
+import {
+  executeProbeMatrix,
+  type ProbeControlsOutcome,
+  type ProbeExecutionOptions,
+  type ProbeRunRecord,
+} from './executor';
 import { buildProbeRunReport } from './manifest';
 import type { ResolvedFeatureProbes } from './matrix';
 import { resolveProbesForTemplate, resolveProbesFromSource, type ProbeOverrideInput } from './resolve';
@@ -40,6 +45,13 @@ export type ProbeMatrixRunResult = {
   runs: ProbeRunRecord[];
   /** Retained snapshot path (only when `options.keepSandboxes`). */
   snapshotPath?: string;
+  /**
+   * Which mutation-validation strategy ran and whether the ledger is trustworthy.
+   * The per-probe report carries verdicts only; ledger-level distrust (venue rot
+   * caught by the end-of-matrix sweep) belongs here precisely BECAUSE it cannot be
+   * attributed to any single arm.
+   */
+  controls: ProbeControlsOutcome;
 };
 
 /**
@@ -90,6 +102,7 @@ export async function runProbeMatrix(args: {
     report: buildProbeRunReport(selected, execution.verdicts, execution.reasons),
     runs: execution.runs,
     snapshotPath: execution.snapshotPath,
+    controls: execution.controls,
   };
 }
 

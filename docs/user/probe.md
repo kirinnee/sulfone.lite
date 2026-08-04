@@ -38,7 +38,34 @@ cyanprint probe --template ./my-template --update-manifest
 - **Explicit-source mode** (`--probes` + `--features`): both inputs are yours; features match the source's `probes/<name>.ts` directly. The run asserts nothing about any template's declared promises, so the manifest gate is skipped. `--features` is a JSON array of `{"template":"owner/name","name":"feature"}` identities (bare names allowed when the probe source is a template dir).
 - `--feature` / `--probe` select subsets (a selected mutation implicitly includes its feature's baselines). Selection output is labelled `selection` — it is a debug view, never matrix results; verdict parity between the two entry points is defined over full matrices only.
 - `--parallel <n>` bounds concurrent matrix runs; `--timeout <seconds>` sets the default per-probe timeout; `--keep-sandbox` retains the snapshot and per-run sandboxes (paths printed); `--report <file>` / `--json` emit the machine-readable run report.
-- Exit code 1 on any `missed` or `broken` verdict, or any hard error.
+- `--controls <full|hash-sweep|sweep-only>` picks how a mutation's verdict is validated — see [Control modes](#control-modes). Default `full`.
+- Exit code 1 on any `missed` or `broken` verdict, an untrusted ledger, or any hard error.
+
+## Control modes
+
+A mutation probe's verdict is only meaningful if the tree it ran in was sound. Three ways to buy that, from most executions to fewest:
+
+```bash
+# Default: re-run every OTHER feature's baselines after each mutation.
+cyanprint probe ./my-app --template ./my-template
+
+# Fingerprint each mutation instead, and sweep the baselines once at the end.
+cyanprint probe ./my-app --template ./my-template --controls hash-sweep
+
+# Drop the per-mutation controls entirely; keep the end-of-matrix sweep.
+cyanprint probe ./my-app --template ./my-template --controls sweep-only
+```
+
+- **`full`** (default, unchanged shipped behaviour): after every mutation that reached `caught`/`missed`, every other feature's baseline probes re-run as **in-run controls** in the same sandbox. A red control marks the mutation `broken` (`control_failed`) unless it is an author-level red from a feature the mutation lists in `expectedImpact`. Cost is `B × (1 + M)` executions for `B` baselines and `M` mutations — 1,280 on a 40-baseline/31-mutation workspace, 2,436 on a 58/41 bun corpus.
+- **`hash-sweep`**: after every such mutation the engine compares a **tree integrity fingerprint** — `git status --porcelain` plus a digest over `(path, kind, size, mtime, content hash)` for every path — against the fingerprint taken before the probe ran.
+  - **Unchanged tree** ⇒ the arm keeps its verdict and the controls are skipped. This is a _stricter_ leak check than re-running the controls: a checker only notices differences it happens to look at, the fingerprint notices all of them. **mtime is part of the tuple on purpose** — `treefmt --fail-on-change` and its class trip on a timestamp that moved even when no byte did.
+  - **Changed tree** (or a fingerprint that could not be taken) ⇒ the full control pass runs exactly as in `full` mode, so old semantics are preserved for precisely the suspicious case. What differed is recorded in the report.
+  - **After the last run**, one **end-of-matrix baseline sweep** runs every feature's baselines once more in a fresh sandbox. A red sweep means the venue degraded during the matrix, so it marks the whole **ledger untrusted** (exit 1) rather than reddening an arbitrary arm — the sweep cannot know which arm, if any, ran on the sick venue. Re-run bisect-style to localize it.
+  - Cost is `2B + M` executions — **111** and **157** on the two corpora above, an 11.5× / 15.5× cut — **but only when mutation probes revert themselves.**
+  - **Coverage caveat:** roots that were _already_ git-ignored when a guard started (dependency and cache trees `setup.pre` materialized) are not walked — they churn for legitimate reasons and walking them would make almost every arm dirty. Paths the mutation itself creates are always walked, even when an ignore rule matches them. The skipped roots are stated in the report rather than implied away.
+  - **The revert assumption is load-bearing.** A mutation that writes the sabotage, asserts the gate reddened, and returns _with the sabotage still applied_ leaves a genuinely changed tree, so its guard is dirty and it falls back to the full control pass. Verdicts stay correct and the extra cost is one tree walk (~18 ms/arm measured), but no execution is saved. Measured on `probe-fixture-gated`: 5 of 5 arms dirty. Check `controls.hashGuard.clean` before assuming this mode is buying anything on your corpus.
+- **`sweep-only`**: skip the per-mutation controls unconditionally and keep the end-of-matrix sweep. Same `2B + M` cost, no fingerprint, and **no revert assumption** — this is the mode that cuts executions on a corpus of non-reverting mutations. What it gives up: a mutation that trips a sibling feature's checker is no longer detected mid-matrix (the historical record has 6 such arms out of 482 red controls; the other 476 were apparatus failures amplified per-mutation). Venue health still comes from the baseline run plus the end sweep.
+- All modes stamp `controls.mode` and `controls.ledger` into the `--json` / `--report` payload, so a stored ledger always says which strategy produced its verdicts.
 
 ## Test-flow probe tier
 

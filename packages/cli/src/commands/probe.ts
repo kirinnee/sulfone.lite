@@ -11,7 +11,9 @@ import {
   runProbeMatrix,
   summarizeProbeReport,
   writeProbeManifest,
+  type ProbeControlsMode,
   type ProbeExecutionOptions,
+  type ProbeMatrixRunResult,
   type ProbeSelectionInput,
   type ProbeSourcesInput,
 } from '@cyanprint/core';
@@ -127,6 +129,9 @@ export async function probeCommand(argv: string[]): Promise<void> {
           ? { mode: probeSources.mode, template: probeSources.templateDir }
           : { mode: probeSources.mode, dir: probeSources.dir },
       counts: emptyCounts(),
+      // Stamped even here, at parity with a real run — and parsing the flag on this
+      // path too means a typo'd `--controls` fails loudly instead of being ignored.
+      controls: { mode: parseControlsMode(flagString(flags, 'controls')) ?? 'full', ledger: 'trusted' as const },
       report: emptyReport(),
       note: 'no declared features to probe',
     };
@@ -147,6 +152,7 @@ export async function probeCommand(argv: string[]): Promise<void> {
     parallelism: parseParallel(flagString(flags, 'parallel')),
     timeoutMs: parseTimeoutSeconds(flagString(flags, 'timeout')),
     keepSandboxes: flagBool(flags, 'keep-sandbox'),
+    controls: parseControlsMode(flagString(flags, 'controls')),
   };
 
   const result = await runProbeMatrix({ repoPath, probeSources, features, selection, options });
@@ -169,6 +175,7 @@ export async function probeCommand(argv: string[]): Promise<void> {
       ...(run.mutation ? { mutation: run.mutation } : {}),
       sandboxPath: run.sandboxPath as string,
     }));
+  const controls = controlsPayload(result.controls);
   const payload = {
     mode,
     repo: repoPath,
@@ -177,6 +184,9 @@ export async function probeCommand(argv: string[]): Promise<void> {
         ? { mode: probeSources.mode, template: probeSources.templateDir }
         : { mode: probeSources.mode, dir: probeSources.dir },
     counts,
+    // Always stamped, in BOTH modes: a ledger consumer must be able to read which
+    // validation strategy produced these verdicts without inferring it from counts.
+    controls,
     report: result.report,
     ...(options.keepSandboxes ? { snapshotPath: result.snapshotPath, sandboxes } : {}),
   };
@@ -185,13 +195,22 @@ export async function probeCommand(argv: string[]): Promise<void> {
   if (reportPath) {
     await writeFile(reportPath, JSON.stringify(payload, null, 2), 'utf8');
   }
-  const failed = counts.missed > 0 || counts.broken > 0;
+  // An untrusted ledger fails the run: the end-of-matrix sweep reddened on the
+  // healthy tree, so every verdict above was produced on a venue that degraded
+  // during the matrix. Under the default `full` mode the ledger is always trusted,
+  // so this can never change a default-mode exit code.
+  const failed = counts.missed > 0 || counts.broken > 0 || result.controls.ledger === 'untrusted';
   if (json) {
     printJson(payload);
   } else {
     console.log(failed ? failure(`probe ${repo}`) : success(`probe ${repo}`));
     if (mode === 'selection') {
       console.log('selection run — a debug subset, not full-matrix results');
+    }
+    // Human output stays byte-identical in the default mode: the Controls section
+    // appears only when something other than the shipped fan-out actually ran.
+    if (result.controls.mode !== 'full' || result.controls.ledger === 'untrusted') {
+      printSection('Controls', controlsRows(result.controls));
     }
     printSection('Verdicts', verdictRows(result.report));
     printSection('Summary', [
@@ -208,7 +227,7 @@ export async function probeCommand(argv: string[]): Promise<void> {
           kv(
             sandbox.mutation
               ? `run ${sandbox.runIndex} (${sandbox.mutation.feature}/${sandbox.mutation.probe})`
-              : `run ${sandbox.runIndex} (baseline)`,
+              : `run ${sandbox.runIndex} (${sandbox.kind})`,
             sandbox.sandboxPath,
           ),
         ),
@@ -342,6 +361,103 @@ function emptyReport(): ProbeRunReport {
   // builder in packages/core/src/probe/manifest.ts does) so the no-feature path can
   // never drift from the canonical value.
   return { contractVersion: PROBE_CONTRACT_VERSION, features: [] };
+}
+
+const CONTROLS_MODES: ProbeControlsMode[] = ['full', 'hash-sweep', 'sweep-only'];
+
+/**
+ * `--controls full|hash-sweep|sweep-only`. Omitted means the SHIPPED fan-out: the
+ * flag is purely additive, so a run without it behaves exactly as cyanprint 4.9.2.
+ *
+ * - `full` — after every `caught`/`missed` mutation, re-execute every other
+ *   feature's baselines in the same sandbox. B×(1+M) executions (workspace
+ *   40×(1+31) = 1,280; bun-base 58×(1+41) = 2,436).
+ * - `hash-sweep` — validate each mutation with a tree-integrity fingerprint
+ *   (controls run only when the tree really differs) and bound venue health with
+ *   one baseline sweep at the end. 2B+M executions (workspace 111, bun-base 157)
+ *   — but only for a corpus whose mutations revert themselves; ones that leave the
+ *   sabotage in the tree fingerprint dirty and fall back to the full pass.
+ * - `sweep-only` — drop the per-mutation controls outright, keep the end sweep.
+ *   The same 2B+M with no revert assumption.
+ */
+function parseControlsMode(value: string | undefined): ProbeControlsMode | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const mode = CONTROLS_MODES.find(candidate => candidate === value);
+  if (!mode) {
+    throw new Error(`--controls must be one of ${CONTROLS_MODES.map(m => `"${m}"`).join(', ')}, got "${value}"`);
+  }
+  return mode;
+}
+
+/**
+ * The machine-readable controls stamp. Hash-guard arms are summarised by count
+ * plus the dirty ones named individually — a dirty arm is the interesting case
+ * (it fell back to the full control pass) and there should be very few of them.
+ */
+function controlsPayload(controls: ProbeMatrixRunResult['controls']) {
+  const dirty = controls.hashGuards.filter(guard => guard.tree === 'dirty');
+  const unavailable = controls.hashGuards.filter(guard => guard.tree === 'unavailable');
+  return {
+    mode: controls.mode,
+    ledger: controls.ledger,
+    ...(controls.untrustedReason ? { untrustedReason: controls.untrustedReason } : {}),
+    ...(controls.hashGuards.length > 0
+      ? {
+          hashGuard: {
+            guarded: controls.hashGuards.length,
+            clean: controls.hashGuards.length - dirty.length - unavailable.length,
+            dirty: dirty.length,
+            unavailable: unavailable.length,
+            /** Arms that fell back to the full control pass, and why. */
+            fellBack: [...dirty, ...unavailable].map(guard => ({
+              runIndex: guard.runIndex,
+              mutation: guard.mutation,
+              tree: guard.tree,
+              difference: guard.difference,
+            })),
+            totalDurationMs: controls.hashGuards.reduce((total, guard) => total + guard.durationMs, 0),
+          },
+        }
+      : {}),
+    ...(controls.endSweep ? { endSweep: controls.endSweep } : {}),
+  };
+}
+
+function controlsRows(controls: ProbeMatrixRunResult['controls']): string[] {
+  const payload = controlsPayload(controls);
+  const rows = [kv('mode', payload.mode), kv('ledger', payload.ledger)];
+  if (payload.hashGuard) {
+    rows.push(
+      kv(
+        'hash guard',
+        `${payload.hashGuard.clean} clean / ${payload.hashGuard.dirty} dirty / ` +
+          `${payload.hashGuard.unavailable} unavailable of ${payload.hashGuard.guarded} ` +
+          `(${payload.hashGuard.totalDurationMs}ms)`,
+      ),
+    );
+    for (const arm of payload.hashGuard.fellBack) {
+      rows.push(`  ${kv(`${arm.mutation.feature}/${arm.mutation.probe}`, `${arm.tree}: ${arm.difference}`)}`);
+    }
+  }
+  if (payload.endSweep) {
+    rows.push(
+      kv(
+        'end sweep',
+        payload.endSweep.ran
+          ? `${payload.endSweep.failures.length} failure(s)`
+          : `not run — ${payload.endSweep.skipped}`,
+      ),
+    );
+    for (const sweepFailure of payload.endSweep.failures) {
+      rows.push(`  ${kv(`${sweepFailure.feature}/${sweepFailure.probe}`, sweepFailure.reason)}`);
+    }
+  }
+  if (payload.untrustedReason) {
+    rows.push(kv('untrusted', payload.untrustedReason));
+  }
+  return rows;
 }
 
 function parseTimeoutSeconds(value: string | undefined): number | undefined {

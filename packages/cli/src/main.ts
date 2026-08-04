@@ -365,6 +365,11 @@ const PROBE_OPTIONS: CliOptionSpec[] = [
   { flag: 'feature', value: '<names>', description: 'select features to run (comma-separated; name or template#name)' },
   { flag: 'probe', value: '<names>', description: 'select probes to run (a mutation pulls in its feature baseline)' },
   { flag: 'keep-sandbox', description: 'retain run sandboxes and the snapshot for debugging' },
+  {
+    flag: 'controls',
+    value: '<mode>',
+    description: 'mutation validation: full (default), hash-sweep (fingerprint guard), or sweep-only',
+  },
   { flag: 'parallel', value: '<n>', description: 'run up to N matrix runs concurrently' },
   { flag: 'timeout', value: '<seconds>', description: 'default per-probe timeout in seconds' },
   { flag: 'update-manifest', description: 'generate/regenerate the committed probes.yaml (requires --template)' },

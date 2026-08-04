@@ -18,6 +18,7 @@ export * from './probe/run-probes';
 export * from './probe/probe-runner';
 export * from './probe/sandbox';
 export * from './probe/spawn';
+export * from './probe/tree-integrity';
 export * from './scripts/load-cyan-script';
 export * from './sessions/temp-session';
 export * from './state/generated-state';
