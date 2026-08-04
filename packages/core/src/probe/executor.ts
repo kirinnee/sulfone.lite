@@ -111,6 +111,10 @@ export type ProbeExecutionOptions = {
    * Keep one run sandbox per matrix worker and restore it between runs instead of
    * copying and deleting a fresh tree for every run. Disabled by default so the
    * shipped lifecycle and its retained-sandbox shape remain byte-identical.
+   * Measured with captured-env plus `sweep-only` (2026-08-04): 430.46s →
+   * 459.48s, fingerprint clean. The controls cut removes most treefmt cache
+   * opportunity and repeated `setup.post` costs more than the saved copy, so use
+   * this only when a corpus demonstrates a different cost shape.
    */
   reuseSandboxes?: boolean;
   /** Parent directory for the engine-managed sandbox tree. */
